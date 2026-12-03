@@ -1,4 +1,4 @@
-/* OpenTenant builder: 3D block background, console, rack scene, marketplace drawer, Artifact Hub search.
+/* OpenTenant builder: 3D block background, rack scene, marketplace drawer, Artifact Hub search.
    Shared by index.html and chart.html. Needs builder.css.
 
    OpenTenantBuilder.init({ mode: 'overlay' })                                 index.html: fixed overlay that opens on scroll
@@ -14,8 +14,10 @@
      getToken    () => string | Promise<string>   the signed-in user's Supabase JWT
      sdkUrl      URL of an ES module build of the SDK (loaded with import()), or
      sdk         the already-imported module ({ Configuration, K8sApi, TenantApi, TFApi })
-   In live mode a rack is a registered Kubernetes cluster (name + kubeconfig), dropping an app creates a tenant on it,
-   and the Deploy button creates and starts a Terraform run and tails its logs into the console.
+   In live mode a rack is a registered Kubernetes cluster. The cluster picker lists the clusters already registered
+   with the platform (GET /k8s/clusters) and only asks for a kubeconfig when the user chooses "Connect a new cluster".
+   Dropping an app creates a tenant on the cluster, and the Deploy button creates and starts a Terraform run and tails
+   its logs into a small run-log panel.
    Without platform the builder is the original offline demo. Costs and DNS stay sample data either way.
 */
 (function () {
@@ -30,7 +32,6 @@
   function slug(s) { return String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-'); }
   function safeId(s) { return String(s == null ? '' : s).replace(/[^A-Za-z0-9._-]/g, ''); }
   function safeUrl(u) { return /^https?:\/\//i.test(u || '') ? u : ''; }
-  function pad(s, n) { while (s.length < n) s += ' '; return s; }
   function fmt(n) { return '$' + (n >= 100 ? Math.round(n) : n.toFixed(2)); }
   function fmtStars(n) {
     if (typeof n !== 'number') return String(n);
@@ -174,8 +175,6 @@
 
   /* ---------- sample hosting model ---------- */
   var HOSTR = { Hetzner: [3.2, .9, .05], OVHcloud: [4, 1.1, .06], AWS: [24, 3.2, .11] };   /* $ per vCPU, GB RAM, GB disk per month */
-  var HRES = { Hetzner: 'hcloud_server', OVHcloud: 'ovh_cloud_project_instance', AWS: 'aws_instance' };
-  var PROVS = { Hetzner: ['hcloud', 'hetznercloud/hcloud'], OVHcloud: ['ovh', 'ovh/ovh'], AWS: ['aws', 'hashicorp/aws'] };
   var PCOL = { Hetzner: '#d50c2d', OVHcloud: '#0b1f6b', AWS: '#2b3a4d' };
   var PORD = ['AWS', 'Hetzner', 'OVHcloud'];
   var PROF = { 'kube-prometheus-stack': [2, 4, 50], 'cert-manager': [.1, .2, 0], 'argo-cd': [.5, 1, 5], 'ingress-nginx': [.2, .3, 0], prometheus: [1, 2, 30], redis: [.25, .5, 8], traefik: [.2, .25, 0], postgresql: [1, 2, 40], 'kubernetes-dashboard': [.1, .2, 0], loki: [1, 2, 50], 'metrics-server': [.1, .2, 0], vault: [.5, 1, 10], Keycloak: [1, 1.5, 10], Vault: [.5, 1, 10], Otari: [.5, .5, 5], 'Cloudflare tunnel': [.1, .1, 0] };
@@ -183,10 +182,10 @@
   var HIGH = 25;
   var RIP = { Hetzner: '203.0.113.10', OVHcloud: '198.51.100.20', AWS: '192.0.2.30' };   /* sample public IPs from the documentation ranges (RFC 5737) */
   var DNSP = {
-    Cloudflare: { logo: 'Cloudflare', src: ['cloudflare', 'cloudflare/cloudflare'], res: 'cloudflare_record', col: '#f6821f' },
-    'Route 53': { logo: 'AWS', src: ['aws', 'hashicorp/aws'], res: 'aws_route53_record', col: '#8c4fff' },
-    'Hetzner DNS': { logo: 'Hetzner', src: ['hcloud', 'hetznercloud/hcloud'], res: 'hcloud_zone_rrset', col: '#d50c2d' },
-    'OVHcloud DNS': { logo: 'OVHcloud', src: ['ovh', 'ovh/ovh'], res: 'ovh_domain_zone_record', col: '#123f6d' }
+    Cloudflare: { logo: 'Cloudflare', col: '#f6821f' },
+    'Route 53': { logo: 'AWS', col: '#8c4fff' },
+    'Hetzner DNS': { logo: 'Hetzner', col: '#d50c2d' },
+    'OVHcloud DNS': { logo: 'OVHcloud', col: '#123f6d' }
   };
   var DNSORD = ['Cloudflare', 'Route 53', 'Hetzner DNS', 'OVHcloud DNS'];
   function contIp(h, k) { return '10.42.' + (PORD.indexOf(h) + 1) + '.' + (10 + k); }
@@ -197,7 +196,7 @@
   function cheapest(n) { var b = null; Object.keys(HOSTR).forEach(function (h) { var c = appCost(n, h); if (!b || c < b.c) b = { h: h, c: c }; }); return b; }
   function isHigh(n, h) { return appCost(n, h) > HIGH && cheapest(n).h !== h; }
 
-  /* ---------- example files shown in the console ---------- */
+  /* ---------- example YAML (only used for the snippets on the background blocks) ---------- */
   var FILES = {
     'opentenant.yaml': `# opentenant-iot-property.yaml
 name: "Metropolitan Commercial Plaza"
@@ -277,7 +276,6 @@ tenants:
   Security_Clearance:
     Master_Key_Safe: "vault/tenants/alpha"   # Where they keep their private vault combinations`
   };
-  var TABS = ['main.tf', 'dns.tf', 'opentenant.yaml', 'lease.yaml'];
 
   /* ---------- platform SDK adapter (typescript-fetch build of opentenant-platform) ----------
      Every SDK call lives here, so a renamed parameter is fixed in one place.
@@ -303,6 +301,10 @@ tenants:
     return {
       registerCluster: function (name, kubeconfig) {
         return call(function (a) { return a.k8s.k8sControllerRegisterCluster({ registerClusterDTO: { name: name, kubeconfig: kubeconfig } }); });
+      },
+      /* GET /k8s/clusters -> ClusterDTO[] */
+      listClusters: function () {
+        return call(function (a) { return a.k8s.k8sControllerListClusters(); });
       },
       /* GET /k8s/clusters/:clusterId/eso/status?namespace&storeName -> EsoStatusDTO */
       esoStatus: function (clusterId, namespace, storeName) {
@@ -346,7 +348,7 @@ tenants:
     var pin = opts.pin && opts.pin.n ? opts.pin : null;
     if (pin) META[pin.n] = { repo: pin.repo, repoUrl: safeUrl(pin.repoUrl), ver: pin.ver, pub: pin.pub, d: pin.d };
     var API = opts.platform && opts.platform.basePath && opts.platform.getToken && (opts.platform.sdk || opts.platform.sdkUrl) ? makePlatform(opts.platform) : null;
-    var LIVE = { clusters: {}, eso: {}, busy: false, log: [] };   /* rack name -> cluster id; rack name -> last ESO status; deploy state */
+    var LIVE = { clusters: {}, eso: {}, busy: false, log: [], list: null, loading: null, nextIp: 40 };   /* clusters: rack name -> cluster id; eso: rack name -> last ESO status; list: ClusterDTO[] from the platform */
     var container = null;
     if (mode === 'inline') {
       container = typeof opts.mount === 'string' ? document.querySelector(opts.mount) : opts.mount;
@@ -407,12 +409,9 @@ tenants:
 
     /* ---------- builder markup ---------- */
     var mainHtml =
-      '<aside id="term" aria-label="Terraform console">' +
-      '<div class="tbar"><button type="button" class="tab on" id="tab0">main.tf</button><button type="button" class="tab" id="tab1">dns.tf</button><button type="button" class="tab" id="tab2">opentenant.yaml</button><button type="button" class="tab" id="tab3">lease.yaml</button><button type="button" id="addprov2" class="rp">' + (API ? '+ Cluster' : '+ Server') + '</button><button type="button" id="adddns2" class="rp rp2">+ DNS</button>' + (API ? '<button type="button" id="deploy" class="rp rp3">Deploy</button>' : '') + '</div>' +
-      '<div class="edw" id="edw"><pre class="gut" id="gut" aria-hidden="true"></pre><pre class="ed" id="ed"></pre>' +
-      '<div class="empty" id="empty"><b id="emptyT"></b><span id="emptyS"></span><div class="erow"><button type="button" class="cta" id="addprov">' + (API ? '+ Connect a Kubernetes cluster' : '+ Connect a server provider') + '</button><button type="button" class="cta alt" id="adddns">+ Connect a DNS provider</button></div></div></div>' +
-      '<div class="tm"><pre id="tm"></pre></div></aside>' +
       '<div id="infra"><div class="zbar" id="zbar"></div><div class="tot" id="tot"></div>' +
+      '<div class="ibar" id="ibar"><button type="button" id="addprov2" class="rp">' + (API ? '+ Cluster' : '+ Server') + '</button><button type="button" id="adddns2" class="rp rp2">+ DNS</button>' + (API ? '<button type="button" id="deploy" class="rp rp3">Deploy</button>' : '') + '</div>' +
+      '<div id="runlog" hidden><button type="button" class="pl" id="rlx" aria-label="Hide deploy log">&times;</button><pre id="tm"></pre></div>' +
       '<canvas id="cv" role="img" aria-label="Infrastructure: service boxes stacked on server racks, linked by light rays from a Cloudflare tunnel"></canvas></div>' +
       '<button type="button" id="dtog" aria-label="Toggle marketplace menu">Marketplace</button>' +
       '<aside id="drawer" aria-label="Marketplace menu">' +
@@ -429,14 +428,13 @@ tenants:
     while (tmp.firstChild) (container || body).appendChild(tmp.firstChild);
     var tmp2 = E('div'); tmp2.innerHTML = overHtml; while (tmp2.firstChild) body.appendChild(tmp2.firstChild);
     function $(id) { return document.getElementById(id); }
-    var edEl = $('ed'), gutEl = $('gut'), tmEl = $('tm'), edw = $('edw'), emptyEl = $('empty'), cv = $('cv'), g = cv.getContext('2d');
-    var dlist = $('dlist'), ghost = $('ghost'), picker = $('picker'), pk = $('pk'), warnEl = $('warn'), zbar = $('zbar'), dsrc = $('dsrc'), emptyT = $('emptyT'), emptyS = $('emptyS'), totEl = $('tot');
+    var tmEl = $('tm'), rlEl = $('runlog'), cv = $('cv'), g = cv.getContext('2d');
+    var dlist = $('dlist'), ghost = $('ghost'), picker = $('picker'), pk = $('pk'), warnEl = $('warn'), zbar = $('zbar'), dsrc = $('dsrc'), totEl = $('tot');
     var searchWrap = $('searchWrap'), searchEl = $('chartSearch'), sstatEl = $('searchStatus'), infraEl = $('infra');
 
     /* ---------- state ---------- */
     var shared = { dns: null, records: [], place: {}, order: [], provs: [] }, RID = 0;
     var WS = { on: false, drawer: false, tab: 'apps', warn: null, tip: null, choose: null, rec: null, gh: false, gl: false, over: -1, drag: null, err: '', esoHost: '', esoMsg: '' };
-    var TM = { raw: '', n: 0, typing: false, tl: [], T: 0, info: null, file: 'main.tf', seen: {} };
     var ZM = { rack: 0, t: 0, target: 0 }, ROWS2D = [], HV2 = -1;
 
     function placed() { return shared.order.filter(function (n) { return shared.place[n]; }); }
@@ -472,7 +470,7 @@ tenants:
       if (shared.provs.length === 1) { place(n, shared.provs[0]); return; }
       WS.choose = n; renderToast();
     }
-    function refresh() { tf(); renderDrawer(); renderToast(); renderEmpty(); updateTot(); }
+    function refresh() { tf(); renderDrawer(); renderToast(); updateTot(); }
     function updateTot() { totEl.textContent = placed().length ? 'Total ' + fmt(total()) + '/mo (sample rates)' : 'No apps placed yet'; }
     function rackIp(h) { return RIP[h]; }
     function fqdn(r) { return (r.host && r.host !== '@' ? r.host + '.' : '') + shared.dns.zone; }
@@ -491,7 +489,7 @@ tenants:
     function connectDns(prov, zone) {
       shared.dns = { prov: prov, zone: zone }; shared.records = [];
       placed().forEach(function (n) { syncRec(n, shared.place[n]); });
-      WS.tab = 'dns'; WS.tip = 'dns1'; setDrawer(true); setFile('dns.tf'); refresh();
+      WS.tab = 'dns'; WS.tip = 'dns1'; setDrawer(true); refresh();
     }
     function addRecord() {
       if (!shared.dns || !shared.provs.length) return;
@@ -526,18 +524,36 @@ tenants:
       if (!API || !h || !LIVE.clusters[h]) return;
       API.toggle(LIVE.clusters[h], slug(n), 'off').catch(apiFail);
     }
+
+    /* A cluster the platform already knows (from GET /k8s/clusters or a fresh register) becomes a rack on the canvas. */
+    function adoptCluster(c, name) {
+      name = name || c.name || c.id;
+      if (LIVE.clusters[name]) return;
+      var n = LIVE.nextIp = (LIVE.nextIp || 40) + 1;
+      LIVE.clusters[name] = c.id;
+      HOSTR[name] = HOSTR.Hetzner; PCOL[name] = '#326ce5';
+      RIP[name] = '198.51.100.' + n;   /* sample IP: the platform does not report one */
+      PORD.push(name); lgDef(name); LG[name] = LG.Kubernetes;
+      connectProvider(name);
+      checkEso(name);   /* not awaited: the rack appears at once, a toast follows if ESO is missing */
+    }
     function connectCluster(name, kubeconfig) {
       return API.registerCluster(name, kubeconfig).then(function (c) {
         if (!c || !c.valid) throw new Error('The platform could not reach that cluster.');
-        var n = LIVE.nextIp = (LIVE.nextIp || 40) + 1;
-        LIVE.clusters[name] = c.id;
-        HOSTR[name] = HOSTR.Hetzner; HRES[name] = 'kubernetes_cluster'; PROVS[name] = ['kubernetes', 'hashicorp/kubernetes']; PCOL[name] = '#326ce5';
-        RIP[name] = '198.51.100.' + n;   /* sample IP: the platform does not report one */
-        PORD.push(name); lgDef(name); LG[name] = LG.Kubernetes;
-        connectProvider(name);
-        checkEso(name);   /* not awaited: the rack appears at once, a toast follows if ESO is missing */
+        LIVE.list = null;   /* stale now */
+        adoptCluster(c, name);
       });
     }
+    function loadClusters(force) {
+      if (!API) return Promise.resolve([]);
+      if (LIVE.list && !force) return Promise.resolve(LIVE.list);
+      if (LIVE.loading) return LIVE.loading;
+      LIVE.loading = API.listClusters().then(function (l) {
+        LIVE.loading = null; LIVE.list = Array.isArray(l) ? l : []; return LIVE.list;
+      }, function (e) { LIVE.loading = null; throw e; });
+      return LIVE.loading;
+    }
+
     /* External Secrets Operator: it copies each tenant's Vault record into a Secret, so a run needs ESO running and its ClusterSecretStore ready.
        EsoStatusDTO: installed, ready (the ESO pods), storeReady? + storeMessage? (the store), pods?[{ name, ready, phase }], message?, version?, namespace, storeName. */
     function esoReady(s) { return !!s && s.installed === true && s.ready === true && s.storeReady !== false; }
@@ -566,10 +582,18 @@ tenants:
         LIVE.eso[h] = s; WS.esoMsg = esoText(s); WS.tip = esoReady(s) ? 'esook' : 'eso'; renderToast();
       }).catch(apiFail);
     }
+
+    /* ---------- deploy log: a small panel over the canvas ---------- */
+    function tmHtml(ls) {
+      return ls.map(function (l) {
+        var c = l.charAt(0) === '$' ? 'tw' : ((l.indexOf('  +') === 0 || l.indexOf('  \u2713') === 0) ? 'tg2' : (l.indexOf('  !') === 0 ? 'tr' : (l.indexOf('Plan:') === 0 ? 'ty' : '')));
+        return '<span class="' + c + '">' + esc(l) + '</span>';
+      }).join('\n');
+    }
     function liveLine(s) {
       String(s).split('\n').forEach(function (l) { if (l !== '') LIVE.log.push(l); });
       if (LIVE.log.length > 300) LIVE.log = LIVE.log.slice(-300);
-      var pre = tmEl.parentNode; tmEl.innerHTML = tmHtml(LIVE.log); pre.scrollTop = pre.scrollHeight;
+      rlEl.hidden = false; tmEl.innerHTML = tmHtml(LIVE.log); rlEl.scrollTop = rlEl.scrollHeight; tmEl.scrollTop = tmEl.scrollHeight;
     }
     function pollRun(id) {
       var from = new Date(0);
@@ -600,138 +624,7 @@ tenants:
       });
     }
 
-    /* ---------- generated files ---------- */
-    function tmplRef(n) {
-      var mt = META[n];
-      if (mt && mt.repo) return 'registry://artifacthub.io/' + safeId(mt.repo) + '/' + safeId(n) + (mt.ver ? '@' + safeId(mt.ver) : '');
-      return 'registry://platform/' + slug(n);
-    }
-    function genYaml() {
-      var apps = placed(), L = ['# opentenant.yaml', 'name: "Acme"', 'infrastructureId: "acme-eu-01"', 'version: "1.0.0"', '',
-        'platform:', '  facility_domain: "' + (shared.dns ? shared.dns.zone : 'acme.example.com') + '"', '  vault_root_path: "secret/data/acme/core"', '  services: []', '',
-        'tenants:', '  - id: "tenant-a"', '    enabled: true', '    vault_tenant_path: "secret/data/acme/tenants/tenant-a"', '',
-        '    userspace:', '      namespace: "tenant-a"', '      custom_branding:', '        portal_display: "Tenant A"', '',
-        '    deployments:' + (apps.length ? '' : ' []')];
-      apps.forEach(function (n, i) {
-        if (i) L.push('');
-        L.push('      - id: "' + slug(n) + '"', '        engine: "' + (META[n] && META[n].repo ? 'helm-chart' : 'platform') + '"', '        template_ref: "' + tmplRef(n) + '"',
-          '        config_patches:', '          # values.yaml overrides, applied to this tenant only', '          fullnameOverride: "tenant-a-' + slug(n) + '"', '        dependencies: []');
-        var doms = shared.dns ? shared.records.filter(function (r) { return r.svc === n; }).map(function (r) { return '"' + fqdn(r) + '"'; }) : [];
-        if (doms.length) L.push('        domains: [' + doms.join(', ') + ']');
-      });
-      return L.join('\n');
-    }
-    function recIds() {
-      var seen = {};
-      return shared.records.map(function (r) {
-        var base = lbl(r.host === '@' ? 'root' : r.host), id = base, k = 2;
-        while (seen[id]) id = base + '-' + k++;
-        seen[id] = 1; return id;
-      });
-    }
-    function dnsText() {
-      var d = shared.dns; if (!d) return '';
-      var L = ['# DNS records for ' + d.zone + ' on ' + d.prov + ' (sample)', ''], ids = recIds();
-      if (d.prov === 'Cloudflare' || d.prov === 'Route 53') L.push('variable "zone_id" {', '  type = string', '}', '');
-      if (!shared.records.length) L.push('# no records yet: add one in the DNS tab of the marketplace menu');
-      shared.records.forEach(function (r, i) {
-        var host = r.host && r.host !== '@' ? r.host : '@', name = DNSP[d.prov].res;
-        L.push('resource "' + name + '" "' + ids[i] + '" {');
-        if (d.prov === 'Cloudflare') L.push('  zone_id = var.zone_id', '  name    = "' + host + '"', '  type    = "A"', '  content = "' + r.ip + '"');
-        else if (d.prov === 'Route 53') L.push('  zone_id = var.zone_id', '  name    = "' + fqdn(r) + '"', '  type    = "A"', '  ttl     = 300', '  records = ["' + r.ip + '"]');
-        else if (d.prov === 'Hetzner DNS') L.push('  zone    = "' + d.zone + '"', '  name    = "' + host + '"', '  type    = "A"', '  records = [{ value = "' + r.ip + '" }]');
-        else L.push('  zone      = "' + d.zone + '"', '  subdomain = "' + (host === '@' ? '' : host) + '"', '  fieldtype = "A"', '  target    = "' + r.ip + '"', '  ttl       = 300');
-        L.push('}', '');
-      });
-      return L.join('\n').replace(/\n+$/, '');
-    }
-    function fileText() {
-      if (TM.file === 'main.tf') return TM.info ? TM.info.text : '';
-      if (TM.file === 'dns.tf') return dnsText();
-      if (TM.file === 'opentenant.yaml' && mode === 'inline') return genYaml();
-      return FILES[TM.file];
-    }
-    function tfInfo() {
-      var provs = shared.provs, apps = placed(), res = [], L = [], warns = [];
-      apps.forEach(function (n) { if (isHigh(n, shared.place[n])) warns.push({ n: n, h: shared.place[n], c: appCost(n, shared.place[n]) }); });
-      if (!provs.length) return { text: '', res: res, count: 0, empty: true, apps: apps, warns: warns };
-      L.push('terraform {', '  required_providers {');
-      var seenP = {}, plist = provs.map(function (h) { return PROVS[h]; });
-      if (shared.dns) plist.push(DNSP[shared.dns.prov].src);
-      plist.forEach(function (pr) { if (seenP[pr[0]]) return; seenP[pr[0]] = 1; L.push('    ' + pad(pr[0], 10) + ' = { source = "' + pr[1] + '" }'); });
-      L.push('  }', '}', '');
-      provs.forEach(function (h) {
-        var on = apps.filter(function (n) { return shared.place[n] === h; });
-        L.push('module "rack_' + slug(h) + '" {', '  source = "./modules/rack"', '  host   = "' + slug(h) + '"', '  apps   = [' + on.map(function (q) { return '"' + slug(q) + '"'; }).join(', ') + ']', '}', '');
-        res.push(HRES[h] + '.rack_' + slug(h));
-        on.forEach(function (n) { res.push('helm_release.' + slug(n)); });
-      });
-      if (shared.dns) recIds().forEach(function (id) { res.push(DNSP[shared.dns.prov].res + '.' + id); });
-      if (apps.length) res.push('keycloak_realm.tenant', 'vault_mount.tenant');
-      return { text: L.join('\n').replace(/\n+$/, ''), res: res, count: res.length, empty: false, apps: apps, warns: warns };
-    }
-    function hlTf(s) {
-      return esc(s).replace(/(#.*$)|("[^"\n]*")|\b(terraform|required_providers|module|resource|provider|variable)\b|\b([a-z_]+)(?=\s*=)/gm, function (x, c, st, k, a) {
-        return c ? '<span class="c">' + c + '</span>' : st ? '<span class="s">' + st + '</span>' : k ? '<span class="k">' + k + '</span>' : '<span class="a">' + a + '</span>';
-      });
-    }
-    function hlYaml(s) {
-      return esc(s).replace(/(#.*$)|("[^"\n]*")|^(\s*(?:-\s+)?)([A-Za-z_][\w-]*)(?=:)|\b(true|false)\b|\b(\d+(?:\.\d+)?)\b/gm, function (x, c, st, pre, key, b, n) {
-        return c ? '<span class="c">' + c + '</span>' : st ? '<span class="s">' + st + '</span>' : key ? pre + '<span class="a">' + key + '</span>' : b ? '<span class="k">' + b + '</span>' : '<span class="n">' + n + '</span>';
-      });
-    }
-    function paintEd() {
-      var s = TM.raw.slice(0, Math.floor(TM.n)), tot = Math.max(1, TM.raw.split('\n').length), gn = [];
-      for (var i = 1; i <= tot; i++) gn.push(i);
-      edEl.innerHTML = (/\.tf$/.test(TM.file) ? hlTf(s) : hlYaml(s)) + (TM.typing ? '<span class="cur"></span>' : '');
-      gutEl.textContent = gn.join('\n');
-      if (TM.typing) edw.scrollTop = edw.scrollHeight;
-    }
-    function tmLines(info) {
-      var L;
-      if (mode === 'inline') {
-        L = ['$ opentenant validate opentenant.yaml', '  ✓ 1 tenant, ' + info.apps.length + ' deployment' + (info.apps.length === 1 ? '' : 's')];
-        info.apps.slice(0, 4).forEach(function (n) { L.push('  ✓ ' + slug(n) + ' from ' + tmplRef(n).replace('registry://', '')); });
-        if (shared.dns) L.push('  ✓ ' + shared.records.length + ' DNS record' + (shared.records.length === 1 ? '' : 's') + ' on ' + shared.dns.prov);
-        L.push('$ terraform plan');
-      } else {
-        L = ['$ opentenant validate opentenant.yaml', '  ✓ 2 platform services, 1 tenant, 2 deployments', '  ✓ vault path secret/data/propops/tenants/suite-301',
-          '  ✓ clinic-climate-control needs central-hvac-chiller', '  ✓ clinic-smart-locks needs lobby-access-gateway', '$ terraform plan'];
-      }
-      if (info.empty) { L.push('  nothing to plan yet: connect a ' + (API ? 'Kubernetes cluster' : 'server provider')); return L; }
-      info.res.forEach(function (r) { L.push('  + ' + r); });
-      L.push('Plan: ' + info.count + ' to add, 0 to change, 0 to destroy.');
-      info.warns.forEach(function (w) { L.push('  ! ' + w.n + ' on ' + w.h.toLowerCase() + ' costs ' + fmt(w.c) + '/mo (high)'); });
-      return L;
-    }
-    function tmHtml(ls) {
-      return ls.map(function (l) {
-        var c = l.charAt(0) === '$' ? 'tw' : ((l.indexOf('  +') === 0 || l.indexOf('  ✓') === 0) ? 'tg2' : (l.indexOf('  !') === 0 ? 'tr' : (l.indexOf('Plan:') === 0 ? 'ty' : '')));
-        return '<span class="' + c + '">' + esc(l) + '</span>';
-      }).join('\n');
-    }
-    function renderEmpty() {
-      var dnsTab = TM.file === 'dns.tf', show = (TM.file === 'main.tf' && TM.info && TM.info.empty) || (dnsTab && !shared.dns);
-      emptyEl.style.display = show ? 'flex' : 'none';
-      if (!show) return;
-      emptyT.textContent = dnsTab ? 'No DNS provider yet' : 'Nothing to apply yet';
-      emptyS.textContent = dnsTab ? 'Connect one, then point domains at the IP addresses of your servers.' : (shared.dns ? 'Connect ' + (API ? 'a cluster' : 'a server provider') + ' to get IP addresses for your domains.' : 'Connect ' + (API ? 'a Kubernetes cluster' : 'a server provider') + ' and a DNS provider to start.');
-      $('addprov').style.display = dnsTab ? 'none' : '';
-      $('adddns').style.display = shared.dns ? 'none' : '';
-    }
-    function setFile(f) {
-      TM.file = f; TM.raw = fileText();
-      TABS.forEach(function (n, i) { var b = $('tab' + i); if (b) b.classList.toggle('on', n === f); });
-      TM.typing = false; TM.n = (TM.seen[f] || !TM.raw) ? TM.raw.length : 0; paintEd(); renderEmpty();
-    }
-    function tf() {
-      var info = tfInfo(); TM.info = info; TM.tl = tmLines(info);
-      TM.raw = fileText();
-      if (TM.seen[TM.file] || !TM.raw) { TM.n = TM.raw.length; TM.typing = false; paintEd(); }
-      if (!LIVE.busy) tmEl.innerHTML = tmHtml(TM.tl);   /* keep the live log while a run is streaming */
-      sceneBuild(); renderZbar(); a11y();
-    }
-    TABS.forEach(function (n, i) { $('tab' + i).addEventListener('click', function () { setFile(n); }); });
+    function tf() { sceneBuild(); renderZbar(); a11y(); }
 
     /* ---------- isometric infrastructure picture ---------- */
     var cw = 0, ch = 0, dpr = 1, U = 40, OX = 0, OY = 0, ST = 0;
@@ -1237,6 +1130,7 @@ tenants:
     }
 
     /* ---------- provider picker ---------- */
+    var PKSEQ = 0;
     function renderPicker() {
       if (API) return renderClusterPicker();
       pk.innerHTML = '';
@@ -1252,10 +1146,40 @@ tenants:
       });
       var cl = E('button', 'pc ghb', 'Cancel'); cl.type = 'button'; cl.addEventListener('click', closePicker); pk.appendChild(cl);
     }
-    /* live mode: a rack is a Kubernetes cluster registered with the platform (kubeconfig is write-only there) */
+    /* live mode, step 1: the clusters already registered with the platform. Step 2 (the kubeconfig form) only on request,
+       or straight away when the account has no clusters or the list cannot be loaded. */
     function renderClusterPicker() {
       pk.innerHTML = '';
-      pk.appendChild(E('b', 'pt', 'Connect a Kubernetes cluster'));
+      pk.appendChild(E('b', 'pt', 'Your clusters'));
+      var box = E('div'); pk.appendChild(box);
+      box.appendChild(E('p', 'cn', 'Loading clusters from the platform\u2026'));
+      var seq = ++PKSEQ, cl = E('button', 'pc ghb', 'Cancel'); cl.type = 'button'; cl.addEventListener('click', closePicker); pk.appendChild(cl);
+      loadClusters(true).then(function (list) {
+        if (seq !== PKSEQ || !picker.classList.contains('on')) return;
+        if (!list.length) return renderClusterForm('No clusters are connected to your account yet.');
+        box.innerHTML = '';
+        list.forEach(function (c) {
+          var name = c.name || c.id, on = !!LIVE.clusters[name], r = E('div', 'pr2'), tx = E('div', 'tx'), bt = E('button', 'pc', on ? 'On the canvas' : 'Use');
+          r.appendChild(logo('Kubernetes', 32)); tx.appendChild(E('b', '', name));
+          tx.appendChild(E('span', '', c.valid === false ? 'Not reachable right now' : 'Registered with the platform')); r.appendChild(tx);
+          bt.type = 'button'; bt.disabled = on;
+          bt.addEventListener('click', function () { adoptCluster(c); closePicker(); });
+          r.appendChild(bt); box.appendChild(r);
+        });
+        var nb = E('button', 'cta', '+ Connect a new cluster'); nb.type = 'button';
+        nb.addEventListener('click', function () { renderClusterForm(null, true); });
+        box.appendChild(nb);
+      }).catch(function (e) {
+        if (seq !== PKSEQ || !picker.classList.contains('on')) return;
+        renderClusterForm('Could not load your clusters (' + ((e && e.message) || 'request failed') + '). You can still connect a new one.');
+      });
+    }
+    /* step 2: register a new cluster (kubeconfig is write-only on the platform). withBack shows a link back to the list. */
+    function renderClusterForm(note, withBack) {
+      PKSEQ++;
+      pk.innerHTML = '';
+      pk.appendChild(E('b', 'pt', 'Connect a new cluster'));
+      if (note) pk.appendChild(E('p', 'cn', note));
       pk.appendChild(E('p', 'cn', 'The platform validates the kubeconfig, pings the API server and stores it in Vault. It is never shown again. Certificates must be embedded, not file paths.'));
       var nm = E('input', 'zin'), kc = E('textarea', 'zin'), err = E('div', 'cn hi'), bt = E('button', 'pc', 'Connect');
       nm.value = 'prod-eu'; nm.setAttribute('aria-label', 'Cluster name'); nm.spellcheck = false; nm.autocomplete = 'off';
@@ -1264,13 +1188,16 @@ tenants:
       bt.addEventListener('click', function () {
         var name = nm.value.trim().replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 24), cfg = kc.value.trim();
         if (!name) { err.textContent = 'Give the cluster a name.'; nm.focus(); return; }
-        if (LIVE.clusters[name]) { err.textContent = 'A cluster with that name is already connected.'; nm.focus(); return; }
+        if (LIVE.clusters[name]) { err.textContent = 'A cluster with that name is already on the canvas.'; nm.focus(); return; }
         if (!cfg) { err.textContent = 'Paste a kubeconfig.'; kc.focus(); return; }
         err.textContent = ''; bt.disabled = true; bt.textContent = 'Connecting\u2026';
         connectCluster(name, cfg).then(function () { kc.value = ''; closePicker(); })
           .catch(function (e) { bt.disabled = false; bt.textContent = 'Connect'; err.textContent = (e && e.message) || 'Could not register the cluster.'; if (e && e.response) apiFail(e); });
       });
       pk.appendChild(nm); pk.appendChild(kc); pk.appendChild(err); pk.appendChild(bt);
+      if (withBack || (LIVE.list && LIVE.list.length)) {
+        var bk = E('button', 'pc ghb', '\u2190 Back to my clusters'); bk.type = 'button'; bk.addEventListener('click', renderClusterPicker); pk.appendChild(bk);
+      }
       var cl = E('button', 'pc ghb', 'Cancel'); cl.type = 'button'; cl.addEventListener('click', closePicker); pk.appendChild(cl);
     }
     function renderDnsPicker() {
@@ -1318,7 +1245,7 @@ tenants:
     function openEsoPicker(h) { renderEsoPicker(h); picker.classList.add('on'); }
     function openDnsPicker() { renderDnsPicker(); picker.classList.add('on'); }
     function openPicker(rec) { WS.rec = rec || null; renderPicker(); picker.classList.add('on'); }
-    function closePicker() { picker.classList.remove('on'); }
+    function closePicker() { PKSEQ++; picker.classList.remove('on'); }
 
     /* ---------- hints and the cost warning ---------- */
     function renderToast() {
@@ -1362,11 +1289,10 @@ tenants:
         warnEl.appendChild(row);
       }
     }
-    $('addprov').addEventListener('click', function () { openPicker(); });
     $('addprov2').addEventListener('click', function () { openPicker(); });
-    $('adddns').addEventListener('click', function () { openDnsPicker(); });
     $('adddns2').addEventListener('click', function () { openDnsPicker(); });
     if (API) $('deploy').addEventListener('click', deploy);
+    $('rlx').addEventListener('click', function () { rlEl.hidden = true; });
     $('dtog').addEventListener('click', function () { setDrawer(!WS.drawer); });
     $('dx').addEventListener('click', function () { setDrawer(false); });
     ['dt0', 'dt1', 'dt2', 'dt3'].forEach(function (id, i) { $(id).addEventListener('click', function () { WS.tab = ['apps', 'platform', 'repos', 'dns'][i]; renderDrawer(); }); });
@@ -1383,17 +1309,12 @@ tenants:
       if (mode === 'overlay') body.classList.toggle('tfon', v);
       if (v) { sizeCv(); fit(); renderDrawer(); renderToast(); }
     }
+    var CLOCK = 0;
     function builderStep(dt) {
       if (!WS.on) return;
-      TM.T += dt;
-      if (!TM.typing && !TM.seen[TM.file] && TM.raw) { TM.typing = true; TM.n = reduce ? TM.raw.length : 0; }
-      if (TM.typing) {
-        TM.n += TM.raw.length * dt / 1.8 * (reduce ? 99 : 1);
-        if (TM.n >= TM.raw.length) { TM.n = TM.raw.length; TM.typing = false; TM.seen[TM.file] = true; }
-        paintEd();
-      }
+      CLOCK += dt;
       var zs = reduce ? 99 : 3.2; ZM.t += Math.max(-zs * dt, Math.min(zs * dt, ZM.target - ZM.t));
-      ST = m ? TM.T : 0; drawScene();
+      ST = m ? CLOCK : 0; drawScene();
     }
     if (window.ResizeObserver) new ResizeObserver(function () { if (WS.on) { sizeCv(); fit(); } }).observe(infraEl);
     else window.addEventListener('resize', function () { if (WS.on) { sizeCv(); fit(); } });
@@ -1424,7 +1345,8 @@ tenants:
     }
 
     /* ---------- go ---------- */
-    renderDrawer(); tf(); updateTot(); renderEmpty();
+    renderDrawer(); tf(); updateTot();
+    if (API) loadClusters().catch(function () {});   /* warm the list so the picker opens instantly */
     /* demo: the chart is pre-placed on a sample Hetzner rack. Live: there is no cluster yet, so the chart is only highlighted in the menu. */
     if (pin && mode === 'inline' && !API) { shared.provs.push('Hetzner'); WS.tip = 'pinned'; place(pin.n, 'Hetzner'); WS.tip = 'pinned'; renderToast(); }
 
