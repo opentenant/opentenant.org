@@ -304,6 +304,14 @@ tenants:
       registerCluster: function (name, kubeconfig) {
         return call(function (a) { return a.k8s.k8sControllerRegisterCluster({ registerClusterDTO: { name: name, kubeconfig: kubeconfig } }); });
       },
+      /* GET /k8s/clusters/:clusterId/eso/status?namespace&storeName -> EsoStatusDTO */
+      esoStatus: function (clusterId, namespace, storeName) {
+        return call(function (a) { return a.k8s.k8sControllerGetEsoStatus({ clusterId: clusterId, namespace: namespace, storeName: storeName }); });
+      },
+      /* POST /k8s/clusters/:clusterId/eso/install { InstallEsoDTO } -> EsoStatusDTO */
+      installEso: function (clusterId, body) {
+        return call(function (a) { return a.k8s.k8sControllerInstallEso({ clusterId: clusterId, installEsoDTO: body || {} }); });
+      },
       connect: function (clusterId, id, body) {
         return call(function (a) { return a.tenants.tenantControllerConnectProject({ clusterId: clusterId, id: id, tenantId: id, connectProjectDTO: body }); });
       },
@@ -333,12 +341,12 @@ tenants:
     opts = opts || {};
     if (OT._ready) return; OT._ready = true;
     var mode = opts.mode === 'inline' ? 'inline' : 'overlay';
-    var chartUrl = '/helm/';
+    var chartUrl = 'helm/';
     var body = document.body;
     var pin = opts.pin && opts.pin.n ? opts.pin : null;
     if (pin) META[pin.n] = { repo: pin.repo, repoUrl: safeUrl(pin.repoUrl), ver: pin.ver, pub: pin.pub, d: pin.d };
     var API = opts.platform && opts.platform.basePath && opts.platform.getToken && (opts.platform.sdk || opts.platform.sdkUrl) ? makePlatform(opts.platform) : null;
-    var LIVE = { clusters: {}, busy: false, log: [] };   /* rack name -> cluster id; deploy state */
+    var LIVE = { clusters: {}, eso: {}, busy: false, log: [] };   /* rack name -> cluster id; rack name -> last ESO status; deploy state */
     var container = null;
     if (mode === 'inline') {
       container = typeof opts.mount === 'string' ? document.querySelector(opts.mount) : opts.mount;
@@ -427,7 +435,7 @@ tenants:
 
     /* ---------- state ---------- */
     var shared = { dns: null, records: [], place: {}, order: [], provs: [] }, RID = 0;
-    var WS = { on: false, drawer: false, tab: 'apps', warn: null, tip: null, choose: null, rec: null, gh: false, gl: false, over: -1, drag: null, err: '' };
+    var WS = { on: false, drawer: false, tab: 'apps', warn: null, tip: null, choose: null, rec: null, gh: false, gl: false, over: -1, drag: null, err: '', esoHost: '', esoMsg: '' };
     var TM = { raw: '', n: 0, typing: false, tl: [], T: 0, info: null, file: 'main.tf', seen: {} };
     var ZM = { rack: 0, t: 0, target: 0 }, ROWS2D = [], HV2 = -1;
 
@@ -527,7 +535,36 @@ tenants:
         RIP[name] = '198.51.100.' + n;   /* sample IP: the platform does not report one */
         PORD.push(name); lgDef(name); LG[name] = LG.Kubernetes;
         connectProvider(name);
+        checkEso(name);   /* not awaited: the rack appears at once, a toast follows if ESO is missing */
       });
+    }
+    /* External Secrets Operator: it copies each tenant's Vault record into a Secret, so a run needs ESO running and its ClusterSecretStore ready.
+       EsoStatusDTO: installed, ready (the ESO pods), storeReady? + storeMessage? (the store), pods?[{ name, ready, phase }], message?, version?, namespace, storeName. */
+    function esoReady(s) { return !!s && s.installed === true && s.ready === true && s.storeReady !== false; }
+    function esoText(s) {
+      if (!s) return '';
+      if (!s.installed) return s.message || 'not installed';
+      if (!s.ready) {
+        var bad = (s.pods || []).filter(function (p) { return !p.ready; }).map(function (p) { return p.name + ' is ' + (p.phase || 'not ready'); });
+        return bad.length ? bad.slice(0, 2).join(', ') + (bad.length > 2 ? ' and ' + (bad.length - 2) + ' more' : '') : (s.message || 'the pods are not ready');
+      }
+      if (s.storeReady === false) return 'ClusterSecretStore ' + (s.storeName || '') + ' is not ready' + (s.storeMessage ? ': ' + s.storeMessage : '');
+      return s.message || '';
+    }
+    function checkEso(h) {
+      var cid = LIVE.clusters[h]; if (!API || !cid) return Promise.resolve(null);
+      return API.esoStatus(cid).then(function (s) {
+        LIVE.eso[h] = s; WS.esoHost = h; WS.esoMsg = esoText(s);
+        if (!esoReady(s)) WS.tip = 'eso'; else if (WS.tip === 'eso' && WS.esoHost === h) WS.tip = null;
+        renderToast(); return s;
+      }).catch(apiFail);
+    }
+    function installEso(h, body) {
+      var cid = LIVE.clusters[h]; if (!API || !cid) return;
+      WS.tip = 'esoinst'; WS.esoHost = h; renderToast();
+      API.installEso(cid, body || {}).then(function (s) {
+        LIVE.eso[h] = s; WS.esoMsg = esoText(s); WS.tip = esoReady(s) ? 'esook' : 'eso'; renderToast();
+      }).catch(apiFail);
     }
     function liveLine(s) {
       String(s).split('\n').forEach(function (l) { if (l !== '') LIVE.log.push(l); });
@@ -551,12 +588,16 @@ tenants:
       if (!API || LIVE.busy) return;
       var h = shared.provs[0], cid = h && LIVE.clusters[h];
       if (!cid) { openPicker(); return; }
-      LIVE.busy = true; LIVE.log = ['$ opentenant deploy ' + h]; liveLine('  creating run...');
-      API.createRun(cid, 'deploy from builder').then(function (run) {
-        liveLine('  run ' + run.id + ' created, starting');
-        return API.startRun(run.id).then(function () { return pollRun(run.id); });
-      }).catch(function (e) { liveLine('  ! ' + ((e && e.message) || 'deploy failed')); return apiFail(e); })
-        .then(function () { LIVE.busy = false; });
+      LIVE.busy = true;   /* held through the ESO check so a double click cannot start two runs */
+      checkEso(h).then(function (s) {
+        if (!esoReady(s)) { LIVE.busy = false; return; }   /* checkEso already showed why, with an Install action */
+        LIVE.log = ['$ opentenant deploy ' + h]; liveLine('  creating run...');
+        return API.createRun(cid, 'deploy from builder').then(function (run) {
+          liveLine('  run ' + run.id + ' created, starting');
+          return API.startRun(run.id).then(function () { return pollRun(run.id); });
+        }).catch(function (e) { liveLine('  ! ' + ((e && e.message) || 'deploy failed')); return apiFail(e); })
+          .then(function () { LIVE.busy = false; });
+      });
     }
 
     /* ---------- generated files ---------- */
@@ -1253,6 +1294,28 @@ tenants:
       });
       var cl = E('button', 'pc ghb', 'Cancel'); cl.type = 'button'; cl.addEventListener('click', closePicker); pk.appendChild(cl);
     }
+    function renderEsoPicker(h) {
+      pk.innerHTML = '';
+      pk.appendChild(E('b', 'pt', 'Install External Secrets Operator on ' + h));
+      pk.appendChild(E('p', 'cn', 'Installs ESO and a ClusterSecretStore that reads tenant records from Vault. Empty fields use the platform defaults (namespace external-secrets, store vault-backend).'));
+      var vu = E('input', 'zin'), role = E('input', 'zin'), jl = E('label', 'cn'), jwt = E('input'), err = E('div', 'cn hi'), bt = E('button', 'pc', 'Install');
+      vu.placeholder = 'Vault URL reachable from the cluster (optional)'; vu.setAttribute('aria-label', 'Vault URL'); vu.spellcheck = false; vu.autocomplete = 'off';
+      jwt.type = 'checkbox'; jl.appendChild(jwt); jl.appendChild(document.createTextNode(' Authenticate ESO with its Kubernetes ServiceAccount (JWT) instead of the static Vault token'));
+      role.placeholder = 'Vault role for the ESO ServiceAccount'; role.setAttribute('aria-label', 'Vault role'); role.spellcheck = false; role.autocomplete = 'off'; role.disabled = true;
+      jwt.addEventListener('change', function () { role.disabled = !jwt.checked; if (jwt.checked) role.focus(); });
+      bt.type = 'button';
+      bt.addEventListener('click', function () {
+        var url = vu.value.trim().replace(/\/+$/, ''), body = {};
+        if (url && !/^https?:\/\//i.test(url)) { err.textContent = 'The Vault URL must start with https:// or http://'; vu.focus(); return; }
+        if (jwt.checked && !role.value.trim()) { err.textContent = 'JWT mode needs a Vault role.'; role.focus(); return; }
+        if (url) body.vaultUrl = url;
+        if (jwt.checked) { body.useJwtAuth = true; body.vaultRole = role.value.trim(); }
+        closePicker(); installEso(h, body);
+      });
+      pk.appendChild(vu); pk.appendChild(jl); pk.appendChild(role); pk.appendChild(err); pk.appendChild(bt);
+      var cl = E('button', 'pc ghb', 'Cancel'); cl.type = 'button'; cl.addEventListener('click', closePicker); pk.appendChild(cl);
+    }
+    function openEsoPicker(h) { renderEsoPicker(h); picker.classList.add('on'); }
     function openDnsPicker() { renderDnsPicker(); picker.classList.add('on'); }
     function openPicker(rec) { WS.rec = rec || null; renderPicker(); picker.classList.add('on'); }
     function closePicker() { picker.classList.remove('on'); }
@@ -1265,6 +1328,16 @@ tenants:
         msg = 'Deploy ' + WS.choose + ' on which ' + (API ? 'cluster' : 'provider') + '?';
         shared.provs.forEach(function (h) { acts.push([h, function () { place(WS.choose, h); }]); });
         acts.push(['Cancel', function () { WS.choose = null; renderToast(); }]);
+      } else if (WS.tip === 'eso') {
+        msg = '\u26a0 External Secrets Operator is not ready on ' + WS.esoHost + (WS.esoMsg ? ' (' + WS.esoMsg + ')' : '') + '. Tenants need it to get their Secrets, so a deploy would fail.';
+        acts.push(['Install it', function () { openEsoPicker(WS.esoHost); }]);
+        acts.push(['Check again', function () { checkEso(WS.esoHost); }]);
+        acts.push(['Dismiss', function () { WS.tip = null; renderToast(); }]);
+      } else if (WS.tip === 'esoinst') {
+        msg = 'Installing External Secrets Operator on ' + WS.esoHost + '. This can take a minute.';
+      } else if (WS.tip === 'esook') {
+        msg = 'External Secrets Operator' + (LIVE.eso[WS.esoHost] && LIVE.eso[WS.esoHost].version ? ' ' + LIVE.eso[WS.esoHost].version : '') + ' is ready on ' + WS.esoHost + '.';
+        acts.push(['Got it', function () { WS.tip = null; renderToast(); }]);
       } else if (WS.tip === 'apierr') {
         msg = 'Platform error: ' + (WS.err || 'request failed');
         acts.push(['Dismiss', function () { WS.tip = null; WS.err = ''; renderToast(); }]);
@@ -1281,7 +1354,7 @@ tenants:
       else if (WS.tip === 'noprov') { msg = API ? 'Connect a Kubernetes cluster first, then drop apps onto its rack.' : 'Connect a server provider first, then drop apps onto its rack.'; acts.push([API ? 'Connect a cluster' : 'Connect a provider', function () { openPicker(); }]); }
       else if (WS.tip === 'moved') msg = 'Moved. The total above has the new price.';
       if (!msg) { warnEl.className = ''; return; }
-      warnEl.className = 'on' + ((w && !WS.choose) || WS.tip === 'apierr' ? ' bad' : '');
+      warnEl.className = 'on' + ((w && !WS.choose) || WS.tip === 'apierr' || WS.tip === 'eso' ? ' bad' : '');
       warnEl.appendChild(E('div', '', msg));
       if (acts.length) {
         var row = E('div', 'wa');
