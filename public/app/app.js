@@ -261,7 +261,7 @@
     opts = opts || {};
     if (OT._ready) return; OT._ready = true;
     var mode = opts.mode === 'inline' ? 'inline' : 'overlay';
-    var chartUrl = 'helm/';
+    var chartUrl = '/helm/';
     var body = document.body;
     var pin = opts.pin && opts.pin.n ? opts.pin : null;
     if (pin) META[pin.n] = { repo: pin.repo, repoUrl: safeUrl(pin.repoUrl), ver: pin.ver, pub: pin.pub, d: pin.d };
