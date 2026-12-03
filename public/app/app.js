@@ -239,17 +239,17 @@
         return call(function (a) { return a.tenants.tenantControllerToggleTenant({ clusterId: clusterId, projectId: id, id: id, tenantId: id, status: status }); });
       },
       createRun: function (clusterId, title) {
-        return call(function (a) { return a.runs.tfControllerCreateRun({ tfRunDTO: { clusterId: clusterId, title: title, public: false, status: 'running', startedAt: Date.now() } }); });
+        return call(function (a) { return a.runs.tFControllerCreateRun({ tfRunDTO: { clusterId: clusterId, title: title, public: false, status: 'running', startedAt: Date.now() } }); });
       },
       startRun: function (id) {
         /* the spec has no body for PUT /k8s/terraform/runs, so { id } goes through the generator's initOverrides argument */
-        return call(function (a) { return a.runs.tfControllerStartRun({ body: JSON.stringify({ id: id }), headers: { 'Content-Type': 'application/json' } }); });
+        return call(function (a) { return a.runs.tFControllerStartRun({ body: JSON.stringify({ id: id }), headers: { 'Content-Type': 'application/json' } }); });
       },
       getRun: function (id) {
-        return call(function (a) { return a.runs.tfControllerGetRun({ runId: id, id: id }); });
+        return call(function (a) { return a.runs.tFControllerGetRun({ runId: id, id: id }); });
       },
       logs: function (id, from) {
-        return call(function (a) { return a.runs.tfControllerRenderLogs({ id: id, direction: 'ASC', from: from.toISOString() }); });
+        return call(function (a) { return a.runs.tFControllerRenderLogs({ id: id, direction: 'ASC', from: from.toISOString() }); });
       }
     };
   }
