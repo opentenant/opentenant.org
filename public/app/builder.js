@@ -315,10 +315,10 @@ tenants:
         return call(function (a) { return a.k8s.k8sControllerInstallEso({ clusterId: clusterId, installEsoDTO: body || {} }); });
       },
       connect: function (clusterId, id, body) {
-        return call(function (a) { return a.tenants.tenantControllerConnectProject({ clusterId: clusterId, id: id, tenantId: id, connectProjectDTO: body }); });
+        return call(function (a) { return a.tenants.tenantControllerConnectProject({ clusterId: clusterId, projectId: id, id: id, tenantId: id, connectProjectDTO: body }); });
       },
       toggle: function (clusterId, id, status) {
-        return call(function (a) { return a.tenants.tenantControllerToggleTenant({ clusterId: clusterId, id: id, tenantId: id, status: status }); });
+        return call(function (a) { return a.tenants.tenantControllerToggleTenant({ clusterId: clusterId, projectId: id, id: id, tenantId: id, status: status }); });
       },
       createRun: function (clusterId, title) {
         return call(function (a) { return a.runs.tfControllerCreateRun({ tfRunDTO: { clusterId: clusterId, title: title, public: false, status: 'running', startedAt: Date.now() } }); });
