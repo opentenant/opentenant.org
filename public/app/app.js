@@ -1105,6 +1105,9 @@
         if (jwt.checked && !role.value.trim()) { err.textContent = 'JWT mode needs a Vault role.'; role.focus(); return; }
         if (url) body.vaultUrl = url;
         if (jwt.checked) { body.useJwtAuth = true; body.vaultRole = role.value.trim(); }
+        body.namespace = "external-secrets"
+        body.version = "0.18.2"
+        body.storeName = "vault-backend"
         closePicker(); installEso(h, body);
       });
       pk.appendChild(vu); pk.appendChild(jl); pk.appendChild(role); pk.appendChild(err); pk.appendChild(bt);
