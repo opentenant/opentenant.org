@@ -77,6 +77,7 @@
   var sb = window.supabase.createClient(CONFIG.supabaseUrl, CONFIG.supabaseKey, {
     auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: CONFIG.flowType }
   });
+  window.sb = sb
 
   /* signing out in another tab, or a refresh that failed for good, sends the visitor back to login */
   // sb.auth.onAuthStateChange(function (ev) { if (ev === 'SIGNED_OUT') toLogin(); });
