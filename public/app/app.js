@@ -202,6 +202,11 @@
      Every SDK call lives here, so a renamed parameter is fixed in one place.
      typescript-fetch takes ONE request object per call and returns models directly (no .data).
      Where the spec names a path parameter ambiguously the object carries both candidates; unknown keys are ignored. */
+async function getToken() {
+  const { data } = await window.sb.auth.getSession();
+  if (!data.session) throw new Error("Signed out");
+  return data.session.access_token;
+}
 
 async function mintApiKey() {
   const {data} = await window.sb.auth.getSession()
