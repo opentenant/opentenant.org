@@ -199,19 +199,58 @@
      Every SDK call lives here, so a renamed parameter is fixed in one place.
      typescript-fetch takes ONE request object per call and returns models directly (no .data).
      Where the spec names a path parameter ambiguously the object carries both candidates; unknown keys are ignored. */
+
+async function mintApiKey() {
+  const { data } = await supabase.auth.getSession();
+  if (!data.session) throw new Error("Signed out");
+  const stored = sessionStorage.getItem(KEY_STORE);
+  if (stored) {
+    const s = JSON.parse(stored) 
+    if (s.user === data.session.user.id) return s.key;
+  }
+  const res = await ApiKeyApiInstance?.apiKeyControllerCreate({
+    createApiKeyBodyDTO: { roles: ["admin"], expiration: 9999999999 },
+  });
+  console.info({ apikey: res });
+  const body = res 
+  if (!body.apikey) throw new Error("The platform did not return an API key");
+  sessionStorage.setItem(
+    KEY_STORE,
+    JSON.stringify({ user: data.session.user.id, key: body.apikey }),
+  );
+  return body.apikey;
+}
+/** One shared request, minted on first write and reused for the rest of the session. */
+const getApiKey = () =>
+  (keyPromise ??= mintApiKey().catch((e) => {
+    keyPromise = null;
+    throw e;
+  }));
+  const middleware = {
+    pre: async (ctx) => {
+      // console.info('middle ctx', ctx)
+      const isApiKeyManaged =
+        ctx.url.search("conf") > -1 || ctx.url.search("k8s") > -1;
+      const headers = new Headers(ctx.init.headers);
+      if (isApiKeyManaged)
+        headers.set("Authorization", "Bearer " + (await getApiKey()));
+      else headers.set("Authorization", "Bearer " + (await getToken()));
+      return { url: ctx.url, init: { ...ctx.init, headers } };
+    },
+    /* a key that expired or was revoked: mint a new one and repeat the write once */
+    post: async (ctx) => {
+      if (ctx.response.status !== 401 || !isWrite(ctx.init.method)) return;
+      clearApiKey();
+      const headers = new Headers(ctx.init.headers);
+      stamp(headers, await getApiKey());
+      return ctx.fetch(ctx.url, { ...ctx.init, headers });
+    },
+  };
   function makePlatform(cfg) {
     var ready = (cfg.sdk ? Promise.resolve(cfg.sdk) : import(cfg.sdkUrl)).then(function (sdk) {
       var conf = new sdk.Configuration({
         basePath: cfg.basePath,
-        middleware: [{
-          /* the spec's security scheme is undefined, so the generator sends no Authorization: set it here on every call */
-          pre: function (ctx) {
-            return Promise.resolve(cfg.getToken()).then(function (jwt) {
-              var h = Object.assign({}, ctx.init.headers, { Authorization: 'Bearer ' + jwt });
-              return { url: ctx.url, init: Object.assign({}, ctx.init, { headers: h }) };
-            });
-          }
-        }]
+        middleware: [middleware]
       });
       return { k8s: new sdk.K8sApi(conf), tenants: new sdk.TenantApi(conf), runs: new sdk.TFApi(conf) };
     });
