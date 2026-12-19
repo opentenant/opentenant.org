@@ -22,6 +22,7 @@
 */
 (function () {
   'use strict';
+  let keyPromise = undefined
   var OT = window.OpenTenantBuilder = {};
   var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches), m = reduce ? 0 : 1;
   var HUB = 'https://artifacthub.io/api/v1/packages/';
