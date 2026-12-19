@@ -254,7 +254,7 @@ const getApiKey = () =>
         basePath: cfg.basePath,
         middleware: [middleware]
       });
-      ApiKeyApiInstance = new ApiKeyApi(conf);
+      ApiKeyApiInstance = new sdk.ApiKeyApi(conf);
       return { k8s: new sdk.K8sApi(conf), tenants: new sdk.TenantApi(conf), runs: new sdk.TFApi(conf) };
     });
     function call(fn) { return ready.then(fn); }
