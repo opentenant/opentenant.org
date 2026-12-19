@@ -204,7 +204,7 @@
      Where the spec names a path parameter ambiguously the object carries both candidates; unknown keys are ignored. */
 
 async function mintApiKey() {
-  const data = await getToken()
+  const {data} = await sb.auth.getSession()
   const stored = sessionStorage.getItem(KEY_STORE);
   if (stored) {
     const s = JSON.parse(stored) 
