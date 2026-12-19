@@ -22,7 +22,9 @@
 */
 (function () {
   'use strict';
-  let keyPromise = undefined
+  const KEY_STORE = "ot_api_key";
+  let keyPromise = null;
+  let ApiKeyApiInstance = undefined;
   var OT = window.OpenTenantBuilder = {};
   var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches), m = reduce ? 0 : 1;
   var HUB = 'https://artifacthub.io/api/v1/packages/';
@@ -202,8 +204,7 @@
      Where the spec names a path parameter ambiguously the object carries both candidates; unknown keys are ignored. */
 
 async function mintApiKey() {
-  const { data } = await supabase.auth.getSession();
-  if (!data.session) throw new Error("Signed out");
+  const data = await getToken()
   const stored = sessionStorage.getItem(KEY_STORE);
   if (stored) {
     const s = JSON.parse(stored) 
@@ -253,6 +254,7 @@ const getApiKey = () =>
         basePath: cfg.basePath,
         middleware: [middleware]
       });
+      ApiKeyApiInstance = new ApiKeyApi(conf);
       return { k8s: new sdk.K8sApi(conf), tenants: new sdk.TenantApi(conf), runs: new sdk.TFApi(conf) };
     });
     function call(fn) { return ready.then(fn); }
